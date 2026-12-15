@@ -1,0 +1,578 @@
+--// Universal Troll
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local LocalPlayer = Players.LocalPlayer
+local Workspace = workspace
+
+--// Fly
+local flying = false
+local flyConn, flyBV, flyBG
+
+local function toggleFly()
+	local char = LocalPlayer.Character
+	local root = char and char:FindFirstChild("HumanoidRootPart")
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if not root or not hum then return end
+
+	flying = not flying
+	if flying then
+		flyBV = Instance.new("BodyVelocity")
+		flyBV.MaxForce = Vector3.new(1e5, 1e5, 1e5)
+		flyBV.Velocity = Vector3.zero
+		flyBV.Parent = root
+		flyBG = Instance.new("BodyGyro")
+		flyBG.MaxTorque = Vector3.new(1e5, 1e5, 1e5)
+		flyBG.Parent = root
+		hum.PlatformStand = true
+		flyConn = RunService.RenderStepped:Connect(function()
+			local cam = Workspace.CurrentCamera
+			flyBG.CFrame = cam.CFrame
+			flyBV.Velocity = hum.MoveDirection.Magnitude > 0
+				and cam.CFrame.LookVector * 60 or Vector3.zero
+		end)
+	else
+		if flyConn then flyConn:Disconnect() flyConn = nil end
+		if flyBV then flyBV:Destroy() flyBV = nil end
+		if flyBG then flyBG:Destroy() flyBG = nil end
+		hum.PlatformStand = false
+	end
+end
+
+-- desliga o fly ao respawnar
+LocalPlayer.CharacterAdded:Connect(function()
+	flying = false
+	if flyConn then flyConn:Disconnect() flyConn = nil end
+	flyBV, flyBG = nil, nil
+end)
+
+--// Jogos suportados
+local JOGOS = {
+	[4924922222] = "Brookhaven",
+	[142823291] = "Murder Mystery 2",
+}
+local jogoAtual = JOGOS[game.PlaceId]
+
+--// ESP Murder Mystery 2
+local espToken = 0
+local COR_BRANCO = Color3.fromRGB(255, 255, 255)
+local COR_INOCENTE = Color3.fromRGB(0, 255, 0)
+local COR_ASSASSINO = Color3.fromRGB(255, 0, 0)
+local COR_XERIFE = Color3.fromRGB(0, 120, 255)
+
+local function temItem(player, trecho)
+	local function scan(container)
+		if not container then return false end
+		for _, t in ipairs(container:GetChildren()) do
+			if t:IsA("Tool") and t.Name:lower():find(trecho, 1, true) then return true end
+		end
+		return false
+	end
+	return scan(player.Character) or scan(player:FindFirstChildOfClass("Backpack"))
+end
+
+local function pintar(player, cor)
+	local char = player.Character
+	if not char then return end
+	local h = char:FindFirstChild("TrollESP")
+	if not h then
+		h = Instance.new("Highlight")
+		h.Name = "TrollESP"
+		h.FillTransparency = 0.5
+		h.Parent = char
+	end
+	h.FillColor = cor
+	h.OutlineColor = cor
+end
+
+local function limparESP()
+	for _, p in ipairs(Players:GetPlayers()) do
+		local h = p.Character and p.Character:FindFirstChild("TrollESP")
+		if h then h:Destroy() end
+	end
+end
+
+local function notificar(WindUILib, titulo, texto)
+	pcall(function()
+		WindUILib:Notify({ Title = titulo, Content = texto, Duration = 5 })
+	end)
+end
+
+local function setESP(on, WindUILib)
+	espToken += 1
+	local meuToken = espToken
+	if not on then
+		limparESP()
+		return false
+	end
+	task.spawn(function()
+		local tentativas = 0
+		while espToken == meuToken do
+			local achou = false
+			for _, p in ipairs(Players:GetPlayers()) do
+				if p.Character then
+					if temItem(p, "knife") or temItem(p, "faca") then
+						pintar(p, COR_ASSASSINO)
+						achou = true
+					elseif temItem(p, "gun") or temItem(p, "revolver") then
+						pintar(p, COR_XERIFE)
+						achou = true
+					end
+				end
+			end
+			if achou then
+				tentativas = 0
+				-- partida em andamento: quem não é assassino/xerife fica verde
+				for _, p in ipairs(Players:GetPlayers()) do
+					if p.Character and not (temItem(p, "knife") or temItem(p, "faca") or temItem(p, "gun") or temItem(p, "revolver")) then
+						pintar(p, COR_INOCENTE)
+					end
+				end
+			else
+				-- lobby / ainda sem papéis: todos brancos e tenta de novo
+				for _, p in ipairs(Players:GetPlayers()) do
+					pintar(p, COR_BRANCO)
+				end
+				tentativas += 1
+				if tentativas >= 10 then
+					limparESP()
+					notificar(WindUILib, "ESP", "Erro de verificação")
+					return
+				end
+			end
+			task.wait(3)
+		end
+	end)
+	return true
+end
+
+--// Auto gun (Murder Mystery 2)
+local avisoXerife = false
+local autoGun = false
+local gunSalvo = nil -- posição onde o xerife morreu
+local ultimoXerife, ultimaPos = nil, nil
+local WindRef
+
+local function euVivo()
+	local c = LocalPlayer.Character
+	local h = c and c:FindFirstChildOfClass("Humanoid")
+	return h and h.Health > 0
+end
+
+local function teleportarGun(silencioso)
+	if not euVivo() then return end
+	local r = LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+	if not r then return end
+	if temItem(LocalPlayer, "gun") then return end
+
+	local drop = Workspace:FindFirstChild("GunDrop", true)
+	local pos = drop and drop:IsA("BasePart") and drop.Position or gunSalvo
+	if not pos then
+		if not silencioso then notificar(WindRef, "Gun", "Nenhum local da arma salvo") end
+		return
+	end
+
+	local volta = r.CFrame
+	r.CFrame = CFrame.new(pos + Vector3.new(0, 2, 0))
+	if drop and drop:IsA("BasePart") and firetouchinterest then
+		pcall(function()
+			firetouchinterest(r, drop, 0)
+			firetouchinterest(r, drop, 1)
+		end)
+	end
+	local limite = os.clock() + 0.7
+	repeat task.wait() until temItem(LocalPlayer, "gun") or os.clock() > limite
+	if r.Parent then r.CFrame = volta end
+
+	if temItem(LocalPlayer, "gun") then
+		gunSalvo = nil
+		notificar(WindRef, "Gun", "Você pegou a arma")
+	elseif not silencioso then
+		notificar(WindRef, "Gun", "Não consegui pegar, clique de novo")
+	end
+end
+
+local function iniciarMonitorXerife(WindUILib)
+	WindRef = WindUILib
+	task.spawn(function()
+		while true do
+			task.wait(0.5)
+			if not (avisoXerife or autoGun) then ultimoXerife, ultimaPos = nil, nil continue end
+			-- acha o xerife atual (quem tem arma)
+			local xerifeAgora
+			for _, p in ipairs(Players:GetPlayers()) do
+				if p ~= LocalPlayer and p.Character and (temItem(p, "gun") or temItem(p, "revolver")) then
+					xerifeAgora = p
+					break
+				end
+			end
+			if xerifeAgora then
+				if xerifeAgora ~= ultimoXerife then gunSalvo = nil end -- nova partida
+				ultimoXerife = xerifeAgora
+				local r = xerifeAgora.Character:FindFirstChild("HumanoidRootPart")
+				if r then ultimaPos = r.Position end
+			elseif ultimoXerife then
+				local c = ultimoXerife.Character
+				local h = c and c:FindFirstChildOfClass("Humanoid")
+				if not c or not h or h.Health <= 0 then
+					-- xerife morreu
+					if euVivo() then
+						gunSalvo = ultimaPos
+						if avisoXerife then notificar(WindRef, "Murder Mystery 2", "Xerife morreu") end
+						if autoGun then task.spawn(teleportarGun, true) end
+					end
+					ultimoXerife, ultimaPos = nil, nil
+				end
+			end
+		end
+	end)
+end
+
+LocalPlayer.CharacterAdded:Connect(function() gunSalvo = nil end)
+
+--// Auto desvio (Murder Mystery 2)
+local autoDesvio = false
+local desvioToken = 0
+
+local function acharAssassino()
+	for _, p in ipairs(Players:GetPlayers()) do
+		if p ~= LocalPlayer and p.Character and (temItem(p, "knife") or temItem(p, "faca")) then
+			return p
+		end
+	end
+end
+
+local function pontoSeguro(origem, posAssassino)
+	local dir = Vector3.new(origem.X - posAssassino.X, 0, origem.Z - posAssassino.Z)
+	if dir.Magnitude < 0.1 then dir = Vector3.new(1, 0, 0) end
+	dir = dir.Unit
+	local params = RaycastParams.new()
+	params.FilterDescendantsInstances = { LocalPlayer.Character }
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	for _, ang in ipairs({ 0, 45, -45, 90, -90, 135, -135, 180 }) do
+		local d = CFrame.Angles(0, math.rad(ang), 0):VectorToWorldSpace(dir)
+		local cand = origem + d * 45
+		local hit = Workspace:Raycast(cand + Vector3.new(0, 50, 0), Vector3.new(0, -150, 0), params)
+		if hit and math.abs(hit.Position.Y - origem.Y) < 20 then
+			return hit.Position + Vector3.new(0, 3, 0)
+		end
+	end
+end
+
+local function setAutoDesvio(on)
+	desvioToken += 1
+	local meu = desvioToken
+	autoDesvio = on
+	if not on then return end
+	task.spawn(function()
+		while desvioToken == meu do
+			task.wait(0.15)
+			local c = LocalPlayer.Character
+			local r = c and c:FindFirstChild("HumanoidRootPart")
+			local h = c and c:FindFirstChildOfClass("Humanoid")
+			if r and h and h.Health > 0 and not (temItem(LocalPlayer, "knife") or temItem(LocalPlayer, "faca")) then
+				local ass = acharAssassino()
+				local ar = ass and ass.Character and ass.Character:FindFirstChild("HumanoidRootPart")
+				if ar and (ar.Position - r.Position).Magnitude <= 5 then
+					local ponto = pontoSeguro(r.Position, ar.Position)
+					if ponto then
+						r.CFrame = CFrame.new(ponto)
+						task.wait(1.5) -- intervalo entre desvios
+					end
+				end
+			end
+		end
+	end)
+end
+
+--// Idioma (pt ou en, pelo idioma do Roblox do jogador)
+local idioma = "en"
+pcall(function()
+	if LocalPlayer.LocaleId:lower():sub(1, 2) == "pt" then idioma = "pt" end
+end)
+
+local CANAL = "https://www.youtube.com/@piterB1-r6h"
+
+local TEXTOS = {
+	pt = {
+		inicio = "Início", comandos = "Comandos",
+		canalT = "Meu canal", canalD = "Recomendo o canal para pegar outros scripts.",
+		copiarCanal = "Copiar link do canal", copiado = "Link copiado",
+		outrosT = "Outros scripts",
+		b2 = "B2 AI GPT: uma inteligência artificial. Enquanto você joga, você pode conversar com ela e fazer scripts e trapaças.",
+		b1 = "B1 AI GPT: permite usar uma IA dentro de um jogo. É uma versão bem antiga e não está boa; se quiser, use o B2 AI GPT, que tem melhor desempenho.",
+		adm = "Painel ADM: não precisa nem explicar, o nome já diz.",
+		semSuporteT = "Jogo sem suporte",
+		semSuporteD = "Infelizmente nosso sistema não está suportando jogos novos. Fale desse jogo para o nosso canal para a gente colocar suporte para ele. Enquanto isso, use estes 3 comandos:",
+		pulo = "Pulo infinito", pD = "Pula quantas vezes quiser",
+		fly = "Voar", flyD = "Liga/desliga o voo",
+		antiafk = "Anti-AFK", antiafkD = "Evita ser desconectado por ficar parado",
+		esp = "ESP", espD = "Branco no lobby; verde inocente, vermelho assassino, azul xerife",
+		aviso = "Aviso: xerife morreu", avisoD = "Mostra notificação quando o xerife morre",
+		tpgun = "teleporte gun", tpgunD = "Vai até a arma que caiu e volta na hora",
+		autogun = "auto gun", autogunD = "Pega a arma sozinho quando o xerife morrer",
+		desvio = "auto desvio", desvioD = "Teleporta para longe quando o assassino chega a 5 studs",
+	},
+	en = {
+		inicio = "Home", comandos = "Commands",
+		canalT = "My channel", canalD = "I recommend the channel to get more scripts.",
+		copiarCanal = "Copy channel link", copiado = "Link copied",
+		outrosT = "Other scripts",
+		b2 = "B2 AI GPT: an artificial intelligence. While you play, you can talk to it and make scripts and cheats.",
+		b1 = "B1 AI GPT: lets you use an AI inside a game. It is a very old version and not good; if you want, use B2 AI GPT, which performs better.",
+		adm = "ADM Panel: no need to explain, the name says it all.",
+		semSuporteT = "Unsupported game",
+		semSuporteD = "Unfortunately our system does not support new games yet. Tell our channel about this game so we can add support for it. Meanwhile, use these 3 commands:",
+		pulo = "Infinite jump", pD = "Jump as many times as you want",
+		fly = "Fly", flyD = "Turns flying on/off",
+		antiafk = "Anti-AFK", antiafkD = "Prevents being disconnected for idling",
+		esp = "ESP", espD = "White in lobby; green innocent, red murderer, blue sheriff",
+		aviso = "Alert: sheriff died", avisoD = "Shows a notification when the sheriff dies",
+		tpgun = "teleport gun", tpgunD = "Goes to the dropped gun and comes right back",
+		autogun = "auto gun", autogunD = "Grabs the gun by itself when the sheriff dies",
+		desvio = "auto dodge", desvioD = "Teleports away when the murderer gets within 5 studs",
+	},
+}
+local T = TEXTOS[idioma]
+
+--// Pulo infinito
+local UserInputService = game:GetService("UserInputService")
+local puloInfinito = false
+UserInputService.JumpRequest:Connect(function()
+	if not puloInfinito then return end
+	local h = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
+	if h then h:ChangeState(Enum.HumanoidStateType.Jumping) end
+end)
+
+--// Anti-AFK
+local antiAfkOn = false
+LocalPlayer.Idled:Connect(function()
+	if not antiAfkOn then return end
+	pcall(function()
+		local vu = game:GetService("VirtualUser")
+		vu:CaptureController()
+		vu:ClickButton2(Vector2.new())
+	end)
+end)
+
+local function copiarLink(WindUILib)
+	local okc = pcall(function() setclipboard(CANAL) end)
+	notificar(WindUILib, "Link", okc and T.copiado or CANAL)
+end
+
+local function L(pt, en) return idioma == "pt" and pt or en end
+
+--// Autosave (salva os toggles em arquivo do executor)
+local HttpService = game:GetService("HttpService")
+local ARQUIVO_CONFIG = "UniversalTroll_config.json"
+local config = {}
+pcall(function()
+	if isfile and isfile(ARQUIVO_CONFIG) then
+		config = HttpService:JSONDecode(readfile(ARQUIVO_CONFIG))
+	end
+end)
+local function salvarConfig(chave, valor)
+	config[chave] = valor
+	pcall(function()
+		if writefile then writefile(ARQUIVO_CONFIG, HttpService:JSONEncode(config)) end
+	end)
+end
+
+--// Aimbot e auto atirar
+local ROT_ASS = L("Assassino", "Murderer")
+local ROT_XER = L("Xerife", "Sheriff")
+local alvoSelecionado = config.alvo or ROT_ASS
+local aimbotOn, autoAtirarOn = false, false
+local alvoAtual = nil -- parte (cabeça) do alvo do aimbot
+
+local function portador(trechos)
+	for _, p in ipairs(Players:GetPlayers()) do
+		if p ~= LocalPlayer and p.Character then
+			for _, t in ipairs(trechos) do
+				if temItem(p, t) then return p end
+			end
+		end
+	end
+end
+
+local function partAlvo(p)
+	local c = p and p.Character
+	local h = c and c:FindFirstChildOfClass("Humanoid")
+	if h and h.Health > 0 then
+		return c:FindFirstChild("Head") or c:FindFirstChild("HumanoidRootPart")
+	end
+end
+
+local function jogadorEscolhido()
+	if alvoSelecionado == ROT_ASS then return portador({ "knife", "faca" }) end
+	if alvoSelecionado == ROT_XER then return portador({ "gun", "revolver" }) end
+	return Players:FindFirstChild(alvoSelecionado)
+end
+
+local function ferramentaEquipada()
+	local c = LocalPlayer.Character
+	if not c then return end
+	for _, t in ipairs(c:GetChildren()) do
+		if t:IsA("Tool") then
+			local n = t.Name:lower()
+			if n:find("gun") or n:find("revolver") or n:find("knife") or n:find("faca") then return t end
+		end
+	end
+end
+
+local function acharArma()
+	for _, c in ipairs({ LocalPlayer.Character, LocalPlayer:FindFirstChildOfClass("Backpack") }) do
+		if c then
+			for _, t in ipairs(c:GetChildren()) do
+				if t:IsA("Tool") then
+					local n = t.Name:lower()
+					if n:find("gun") or n:find("revolver") then return t end
+				end
+			end
+		end
+	end
+end
+
+local function visivel(part)
+	local cam = Workspace.CurrentCamera
+	if not cam or not part then return false end
+	local _, naTela = cam:WorldToViewportPoint(part.Position)
+	if not naTela then return false end
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	params.FilterDescendantsInstances = { LocalPlayer.Character }
+	local origem = cam.CFrame.Position
+	local res = Workspace:Raycast(origem, part.Position - origem, params)
+	return res == nil or res.Instance:IsDescendantOf(part.Parent)
+end
+
+-- atualiza o alvo a cada 0.25s (barato) e a mira acompanha a cada frame
+task.spawn(function()
+	while true do
+		task.wait(0.25)
+		if aimbotOn then
+			alvoAtual = partAlvo(jogadorEscolhido())
+		else
+			alvoAtual = nil
+		end
+	end
+end)
+
+RunService.RenderStepped:Connect(function()
+	if not aimbotOn or not alvoAtual or not alvoAtual.Parent then return end
+	local cam = Workspace.CurrentCamera
+	if not cam or not euVivo() or not ferramentaEquipada() then return end
+	cam.CFrame = CFrame.lookAt(cam.CFrame.Position, alvoAtual.Position)
+end)
+
+-- auto atirar: só quando o assassino está a <= 40 studs e visível
+task.spawn(function()
+	local ultimoTiro = 0
+	while true do
+		task.wait(0.1)
+		if autoAtirarOn and euVivo() then
+			pcall(function()
+				local char = LocalPlayer.Character
+				local raiz = char:FindFirstChild("HumanoidRootPart")
+				local part = partAlvo(portador({ "knife", "faca" }))
+				local arma = acharArma()
+				if raiz and part and arma
+					and (part.Position - raiz.Position).Magnitude <= 40
+					and visivel(part) then
+					if arma.Parent ~= char then
+						char:FindFirstChildOfClass("Humanoid"):EquipTool(arma)
+						return
+					end
+					local cam = Workspace.CurrentCamera
+					cam.CFrame = CFrame.lookAt(cam.CFrame.Position, part.Position)
+					if os.clock() - ultimoTiro > 1 then
+						ultimoTiro = os.clock()
+						arma:Activate()
+					end
+				end
+			end)
+		end
+	end
+end)
+
+--// Painel Universal Troll (WindUI)
+local ok, WindUILib = pcall(function()
+	return loadstring(game:HttpGet("https://github.com/Footagesus/WindUI/releases/latest/download/main.lua"))()
+end)
+
+if ok and WindUILib then
+	local Window = WindUILib:CreateWindow({
+		Title = "Universal Troll" .. (jogoAtual and (" - " .. jogoAtual) or ""),
+		Icon = "star",
+		Author = "by: Fitch team",
+		Folder = "Universal Troll",
+		Size = UDim2.fromOffset(580, 460),
+		Transparent = true,
+		Theme = nil,
+		Resizable = false,
+		SideBarWidth = 200,
+		BackgroundImageTransparency = 0.42,
+		HideSearchBar = true,
+		ScrollBarEnabled = true,
+	})
+
+	--// Início
+	local TabInicio = Window:Tab({ Title = T.inicio, Icon = "home", Locked = false })
+	local SecCanal = TabInicio:Section({ Title = T.canalT, Icon = "youtube", Opened = true })
+	SecCanal:Paragraph({ Title = CANAL, Desc = T.canalD })
+	SecCanal:Button({ Title = T.copiarCanal, Callback = function() copiarLink(WindUILib) end })
+	local SecOutros = TabInicio:Section({ Title = T.outrosT, Icon = "layers", Opened = true })
+	SecOutros:Paragraph({ Title = "B2 AI GPT", Desc = T.b2 })
+	SecOutros:Paragraph({ Title = "B1 AI GPT", Desc = T.b1 })
+	SecOutros:Paragraph({ Title = "ADM", Desc = T.adm })
+
+	--// Comandos
+	local TabComandos = Window:Tab({ Title = T.comandos, Icon = "user-cog", Locked = false })
+	local Section = TabComandos:Section({ Title = T.comandos, Icon = "user-cog", Opened = true })
+
+	-- toggle que lembra o estado e reativa ao executar de novo
+	local function addToggle(chave, titulo, desc, aplicar)
+		local salvo = config[chave] == true
+		Section:Toggle({ Title = titulo, Desc = desc, Value = salvo,
+			Callback = function(v) salvarConfig(chave, v) aplicar(v) end })
+		if salvo then task.spawn(aplicar, true) end
+	end
+
+	addToggle("pulo", T.pulo, T.pD, function(v) puloInfinito = v end)
+	Section:Button({ Title = T.fly, Desc = T.flyD, Callback = toggleFly })
+	addToggle("antiafk", T.antiafk, T.antiafkD, function(v) antiAfkOn = v end)
+
+	do -- comandos disponíveis em qualquer jogo
+		iniciarMonitorXerife(WindUILib)
+		addToggle("esp", T.esp, T.espD, function(v) setESP(v, WindUILib) end)
+		addToggle("aviso", T.aviso, T.avisoD, function(v) avisoXerife = v end)
+		Section:Button({ Title = T.tpgun, Desc = T.tpgunD,
+			Callback = function() task.spawn(teleportarGun, false) end })
+		addToggle("desvio", T.desvio, T.desvioD, function(v) setAutoDesvio(v) end)
+		addToggle("autogun", T.autogun, T.autogunD, function(v) autoGun = v end)
+		local function opcoesAlvo()
+			local t = { ROT_ASS, ROT_XER }
+			for _, p in ipairs(Players:GetPlayers()) do
+				if p ~= LocalPlayer then table.insert(t, p.Name) end
+			end
+			return t
+		end
+		local DropAlvo = Section:Dropdown({
+			Title = L("Alvo do aimbot", "Aimbot target"),
+			Values = opcoesAlvo(), Value = alvoSelecionado,
+			Callback = function(o) alvoSelecionado = o salvarConfig("alvo", o) end
+		})
+		Players.PlayerAdded:Connect(function() DropAlvo:SetValues(opcoesAlvo()) end)
+		Players.PlayerRemoving:Connect(function() DropAlvo:SetValues(opcoesAlvo()) end)
+		addToggle("aimbot", "Aimbot", L("Trava a mira no alvo escolhido quando você segura arma/faca", "Locks aim on the chosen target while you hold a gun/knife"),
+			function(v) aimbotOn = v end)
+		addToggle("autoatirar", L("auto atirar", "auto shoot"),
+			L("Pega a arma e atira no assassino a até 40 studs, só se ele estiver visível (sem parede)", "Equips the gun and shoots the murderer within 40 studs, only if visible (no walls)"),
+			function(v) autoAtirarOn = v end)
+	end
+
+
+end
+
+
+--// Fim do script
+              
